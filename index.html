@@ -1924,6 +1924,7 @@
     const TOPIC_EVENTS = "hm_finanzas_v7_events";
     const TOPIC_STATE  = "hm_finanzas_v7_state";
     const TOPIC_NOTIF  = "hm_finanzas_v7_alertas";
+    const GAS_BRIDGE_URL = "https://script.google.com/macros/s/AKfycbwpIzo-RN2lXBPMmk4FNmixGdDAERwxogr2JG58Ih41Qw4qsp9ezD9u5qUtOBQ7KaOf/exec";
     const POWER_AUTOMATE_URL = "https://default4b83561bae09421a83f253c50c7773.ca.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/05/workflows/6128c1c6427c43bfb40072f5aff8da1c/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=Ji6uDA7BOA5gXfCIQdfLorGRg8vZhkWzRdm6oovYU4A";
     const GOOGLE_SHEETS_URL = "https://script.google.com/macros/s/AKfycbwRFXZXjxbnOkE-c4McdBMlwwzgsOu5GnRsSt-WR5NmGuNieO2HjO2Xyr60tCUStRRHSQ/exec";
     const MONTHLY_BUDGET = 1730.00;
@@ -2191,13 +2192,13 @@
         click: "https://harveyvc10.github.io/finanzas-hm/"
       };
       try {
-        const res = await fetch(NTFY_SERVER, {
+        const res = await fetch(GAS_BRIDGE_URL, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
+          body: JSON.stringify({ alert: payload })
         });
-        if (res.ok) {
-          showIsland("✓ Alerta sonando en tu iPhone");
+        const j = await res.json().catch(() => null);
+        if (res.ok && (!j || j.ok)) {
+          showIsland("✓ Alerta enviada a tu iPhone");
         } else {
           showIsland("⚠️ No se pudo enviar", true);
         }
@@ -3322,13 +3323,8 @@
       }
 
       try {
-        const evPost = fetch(`${NTFY_SERVER}/${TOPIC_EVENTS}`, {
-          method: "POST",
-          body: JSON.stringify(evObj)
-        });
-        const alertPost = sendCleanPushAlert(evObj);
-        const [res] = await Promise.all([evPost, alertPost]);
-        if (!res.ok) throw new Error("HTTP " + res.status);
+        const ok = await publishViaBridge(evObj, true);
+        if (!ok) throw new Error("Bridge failed");
       } catch (e) {
         console.warn("Cloud dispatch fallback to offline queue:", e);
         const q = getOfflineQueue();
@@ -3338,43 +3334,64 @@
       }
     }
 
-    function sendCleanPushAlert(evObj) {
-      try {
-        if (!evObj) return;
-        const catMeta = getCatMeta(evObj.cat);
-        const ico = (catMeta && catMeta.ico) ? catMeta.ico : "🛒";
-        const isNew = evObj.type === "new_expense";
-        const isPersonal = evObj.persona && String(evObj.persona).startsWith("Personal");
-        const who = String(evObj.persona || "Alguien").replace(/^Personal\s+/i, "");
-        const prefix = isPersonal ? "👤 Personal" : "🏠 Hogar";
-        
-        const cleanTitle = isNew
-          ? `${prefix}: ${who} anotó ${fmtSoles(evObj.monto)}`
-          : `${prefix}: ${who} eliminó ${fmtSoles(evObj.monto)}`;
-        const cleanBody = isNew
-          ? `${ico} ${evObj.desc || evObj.cat} • ${evObj.metodo || "Yape / Plin"}`
-          : `Se eliminó: ${evObj.desc || evObj.cat} (${evObj.fecha || ''})`;
-        
-        const payload = {
-          topic: TOPIC_NOTIF,
-          title: cleanTitle,
-          message: cleanBody,
-          priority: 5,
-          tags: ["moneybag"],
-          icon: "https://harveyvc10.github.io/finanzas-hm/cartera-1b-cuero-blanco.png",
-          attach: "https://harveyvc10.github.io/finanzas-hm/cartera-1b-cuero-blanco.png",
-          filename: "cartera.png",
-          click: "https://harveyvc10.github.io/finanzas-hm/"
-        };
+    function buildAlertPayload(evObj) {
+      if (!evObj || !notificationsEnabled) return null;
+      const catMeta = getCatMeta(evObj.cat);
+      const ico = (catMeta && catMeta.ico) ? catMeta.ico : "🛒";
+      const isNew = evObj.type === "new_expense";
+      const isPersonal = evObj.persona && String(evObj.persona).startsWith("Personal");
+      const who = String(evObj.persona || "Alguien").replace(/^Personal\s+/i, "");
+      const prefix = isPersonal ? "👤 Personal" : "🏠 Hogar";
+      const cleanTitle = isNew
+        ? `${prefix}: ${who} anotó ${fmtSoles(evObj.monto)}`
+        : `${prefix}: ${who} eliminó ${fmtSoles(evObj.monto)}`;
+      const cleanBody = isNew
+        ? `${ico} ${evObj.desc || evObj.cat} • ${evObj.metodo || "Yape / Plin"}`
+        : `Se eliminó: ${evObj.desc || evObj.cat} (${evObj.fecha || ''})`;
+      return {
+        topic: TOPIC_NOTIF,
+        title: cleanTitle,
+        message: cleanBody,
+        priority: 5,
+        tags: ["moneybag"],
+        icon: "https://harveyvc10.github.io/finanzas-hm/cartera-1b-cuero-blanco.png",
+        attach: "https://harveyvc10.github.io/finanzas-hm/cartera-1b-cuero-blanco.png",
+        filename: "cartera.png",
+        click: "https://harveyvc10.github.io/finanzas-hm/"
+      };
+    }
 
-        fetch(NTFY_SERVER, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        }).catch(e => console.warn("ntfy push error:", e));
-      } catch (e) {
-        console.warn("sendCleanPushAlert outer err:", e);
+    async function publishViaBridge(evObj, includeAlert = true) {
+      const bodyObj = { eventTopic: TOPIC_EVENTS, ev: evObj };
+      if (includeAlert) {
+        const al = buildAlertPayload(evObj);
+        if (al) bodyObj.alert = al;
       }
+      const rawBody = JSON.stringify(bodyObj);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const res = await fetch(GAS_BRIDGE_URL, {
+          method: "POST",
+          body: rawBody
+        });
+        if (!res.ok) {
+          lastSyncError = "HTTP " + res.status;
+          continue;
+        }
+        const data = await res.json().catch(() => ({ ok: true }));
+        const evSt = data && data.results ? data.results.eventStatus : 200;
+        if (data && data.ok && (!evSt || (evSt >= 200 && evSt < 300))) {
+          return true;
+        }
+        lastSyncError = "NTFY " + (evSt || "err");
+        if (attempt === 0) await new Promise(r => setTimeout(r, 650));
+      }
+      return false;
+    }
+
+    function sendCleanPushAlert(evObj) {
+      const al = buildAlertPayload(evObj);
+      if (!al) return;
+      fetch(GAS_BRIDGE_URL, { method: "POST", body: JSON.stringify({ alert: al }) }).catch(() => {});
     }
 
     let lastSyncError = "";
@@ -3405,16 +3422,10 @@
             sendToPowerAutomate(ev);
             sendToGoogleSheets(ev);
           }
-          const evPost = fetch(`${NTFY_SERVER}/${TOPIC_EVENTS}`, {
-            method: "POST",
-            body: JSON.stringify(ev)
-          });
-          const alertPost = sendCleanPushAlert(ev);
-          const [res] = await Promise.all([evPost, alertPost]);
-          if (res.ok) {
+          const ok = await publishViaBridge(ev, true);
+          if (ok) {
             sentAny = true;
           } else {
-            lastSyncError = "HTTP " + res.status;
             remaining.push(ev);
           }
         } catch (e) {
@@ -3502,7 +3513,7 @@
       renderMetrics();
     }
 
-    const CURRENT_BUILD_ID = "20261219_183000";
+    const CURRENT_BUILD_ID = "20261219_185200";
 
     async function resyncUnconfirmedEventsToCloud() {
       // Si la PC estuvo apagada varios días y aún hay gastos en pendingEvents que no están en el snapshot del Excel,
@@ -3518,11 +3529,7 @@
           } else if (!ev._lastResendTs || (nowSec - ev._lastResendTs) > 28800) {
             ev._lastResendTs = nowSec;
             changed = true;
-            fetch(`${NTFY_SERVER}/${TOPIC_EVENTS}`, {
-              method: "POST",
-              headers: { "Priority": "low", "Cache": "yes" },
-              body: JSON.stringify(ev)
-            }).catch(() => {});
+            publishViaBridge(ev, false).catch(() => {});
           }
         }
         if (changed) savePersistentEvents();
