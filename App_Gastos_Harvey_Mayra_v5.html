@@ -3324,10 +3324,6 @@
       try {
         const evPost = fetch(`${NTFY_SERVER}/${TOPIC_EVENTS}`, {
           method: "POST",
-          headers: {
-            "Priority": "high",
-            "Cache": "yes"
-          },
           body: JSON.stringify(evObj)
         });
         const alertPost = sendCleanPushAlert(evObj);
@@ -3381,15 +3377,18 @@
       }
     }
 
+    let lastSyncError = "";
     async function flushOfflineQueue() {
       const q = getOfflineQueue();
-      if (q.length === 0) return;
+      if (q.length === 0) { lastSyncError = ""; return; }
       const remaining = [];
       let sentAny = false;
+      lastSyncError = "";
       const baseRecent = baseState.recent || [];
       const normP = (p) => String(p || "").replace(/^Personal\s+/i, "").trim().toLowerCase();
       const normCat = (c) => String(c || "").replace(/^Personal\s*-\s*/i, "").trim().toLowerCase();
       for (const ev of q) {
+        if (!ev) continue;
         // Si este gasto ya existe en el snapshot de Excel (baseState), se considera sincronizado y se limpia
         const alreadyInExcel = baseRecent.some(r => 
           normP(r.persona) === normP(ev.persona) && 
@@ -3408,10 +3407,6 @@
           }
           const evPost = fetch(`${NTFY_SERVER}/${TOPIC_EVENTS}`, {
             method: "POST",
-            headers: {
-              "Priority": "default",
-              "Cache": "yes"
-            },
             body: JSON.stringify(ev)
           });
           const alertPost = sendCleanPushAlert(ev);
@@ -3419,9 +3414,13 @@
           if (res.ok) {
             sentAny = true;
           } else {
+            lastSyncError = "HTTP " + res.status;
             remaining.push(ev);
           }
-        } catch (e) { remaining.push(ev); }
+        } catch (e) {
+          lastSyncError = (e && e.message) ? e.message : "Error de red";
+          remaining.push(ev);
+        }
       }
       saveOfflineQueue(remaining);
       if (sentAny) {
@@ -3432,13 +3431,18 @@
 
     async function manualForceSync() {
       haptic([10, 30, 10]);
-      showIsland("Sincronizando con Excel...");
+      showIsland("Sincronizando...");
       await fetchCloudUpdates();
       await flushOfflineQueue();
       await fetchCloudUpdates();
       checkLatestGitHubVersion();
       renderMetrics();
-      showIsland("✓ Sincronizado");
+      const rem = getOfflineQueue().length;
+      if (rem > 0) {
+        showIsland(`⚠️ ${rem} pend. (${lastSyncError || "sin señal"})`, true);
+      } else {
+        showIsland("✓ Todo sincronizado");
+      }
     }
 
     let eventSource = null;
@@ -3498,7 +3502,7 @@
       renderMetrics();
     }
 
-    const CURRENT_BUILD_ID = "20261212_125713";
+    const CURRENT_BUILD_ID = "20261219_183000";
 
     async function resyncUnconfirmedEventsToCloud() {
       // Si la PC estuvo apagada varios días y aún hay gastos en pendingEvents que no están en el snapshot del Excel,
