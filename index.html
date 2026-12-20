@@ -2191,12 +2191,18 @@
         click: "https://harveyvc10.github.io/finanzas-hm/"
       };
       try {
-        const res = await fetch(GAS_BRIDGE_URL, {
-          method: "POST",
-          body: JSON.stringify({ alert: payload })
-        });
-        const j = await res.json().catch(() => null);
-        if (res.ok && (!j || j.ok)) {
+        let ok = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const res = await fetch(GAS_BRIDGE_URL, {
+            method: "POST",
+            body: JSON.stringify({ alert: payload })
+          });
+          const j = await res.json().catch(() => null);
+          const st = j && j.results ? j.results.alertStatus : 200;
+          if (res.ok && (!j || j.ok) && st >= 200 && st < 300) { ok = true; break; }
+          if (attempt < 2) await new Promise(r => setTimeout(r, 600));
+        }
+        if (ok) {
           showIsland("✓ Alerta enviada a tu iPhone");
         } else {
           showIsland("⚠️ No se pudo enviar", true);
@@ -3401,30 +3407,36 @@
     }
 
     async function publishViaBridge(evObj, includeAlert = true) {
-      const bodyObj = { eventTopic: TOPIC_EVENTS, ev: evObj };
-      if (includeAlert) {
-        const al = buildAlertPayload(evObj);
-        if (al) bodyObj.alert = al;
-      }
-      const rawBody = JSON.stringify(bodyObj);
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let needEv = Boolean(evObj);
+      let pendingAlert = includeAlert ? buildAlertPayload(evObj) : null;
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const bodyObj = {};
+        if (needEv) { bodyObj.eventTopic = TOPIC_EVENTS; bodyObj.ev = evObj; }
+        if (pendingAlert) { bodyObj.alert = pendingAlert; }
+        if (!needEv && !pendingAlert) return true;
+
         const res = await fetch(GAS_BRIDGE_URL, {
           method: "POST",
-          body: rawBody
+          body: JSON.stringify(bodyObj)
         });
         if (!res.ok) {
           lastSyncError = "HTTP " + res.status;
+          if (attempt < 2) await new Promise(r => setTimeout(r, 600));
           continue;
         }
         const data = await res.json().catch(() => ({ ok: true }));
         const evSt = data && data.results ? data.results.eventStatus : 200;
-        if (data && data.ok && (!evSt || (evSt >= 200 && evSt < 300))) {
-          return true;
-        }
-        lastSyncError = "NTFY " + (evSt || "err");
-        if (attempt === 0) await new Promise(r => setTimeout(r, 650));
+        const alSt = data && data.results ? data.results.alertStatus : 200;
+
+        if (needEv && evSt >= 200 && evSt < 300) needEv = false;
+        if (pendingAlert && alSt >= 200 && alSt < 300) pendingAlert = null;
+
+        if (!needEv && !pendingAlert) return true;
+        lastSyncError = "NTFY " + (needEv ? evSt : alSt);
+        if (attempt < 2) await new Promise(r => setTimeout(r, 650));
       }
-      return false;
+      return !needEv;
     }
 
     function sendCleanPushAlert(evObj) {
@@ -3552,7 +3564,7 @@
       renderMetrics();
     }
 
-    const CURRENT_BUILD_ID = "20261219_191200";
+    const CURRENT_BUILD_ID = "20261219_191500";
 
     async function resyncUnconfirmedEventsToCloud() {
       // Si la PC estuvo apagada varios días y aún hay gastos en pendingEvents que no están en el snapshot del Excel,
