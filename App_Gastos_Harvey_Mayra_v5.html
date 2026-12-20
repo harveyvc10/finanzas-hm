@@ -2182,10 +2182,9 @@
       showIsland("🔔 Enviando alerta a tu iPhone...");
       const payload = {
         topic: TOPIC_NOTIF,
-        title: "Finanzas H&M (Prueba)",
-        message: "🛒 Prueba exitosa de sonido y alerta en tu pantalla",
+        title: "Plaza Vea · S/ 54.00 (Prueba)",
+        message: "Pagó Mayra (Yape) · Saldo Dic: H → M S/ 85.00",
         priority: 5,
-        tags: ["moneybag"],
         icon: "https://harveyvc10.github.io/finanzas-hm/cartera-1b-cuero-blanco.png",
         attach: "https://harveyvc10.github.io/finanzas-hm/cartera-1b-cuero-blanco.png",
         filename: "cartera.png",
@@ -2619,6 +2618,7 @@
       }
 
       window.__lastCombinedRecent = combinedRecent;
+      window.__lastMonthMap = monthMap;
 
       // Saldos Anual y Mensual
       const curKey = String(viewedMonthIdx);
@@ -3336,24 +3336,63 @@
 
     function buildAlertPayload(evObj) {
       if (!evObj || !notificationsEnabled) return null;
+      const personaStr = String(evObj.persona || "");
+      // Privacidad estricta: los gastos personales ("Solo Mío") no envían notificación compartida
+      if (personaStr.startsWith("Personal")) return null;
+
       const catMeta = getCatMeta(evObj.cat);
-      const ico = (catMeta && catMeta.ico) ? catMeta.ico : "🛒";
+      const concept = (evObj.desc && String(evObj.desc).trim()) ? String(evObj.desc).trim() : (catMeta ? catMeta.short : "Gasto");
       const isNew = evObj.type === "new_expense";
-      const isPersonal = evObj.persona && String(evObj.persona).startsWith("Personal");
-      const who = String(evObj.persona || "Alguien").replace(/^Personal\s+/i, "");
-      const prefix = isPersonal ? "👤 Personal" : "🏠 Hogar";
-      const cleanTitle = isNew
-        ? `${prefix}: ${who} anotó ${fmtSoles(evObj.monto)}`
-        : `${prefix}: ${who} eliminó ${fmtSoles(evObj.monto)}`;
-      const cleanBody = isNew
-        ? `${ico} ${evObj.desc || evObj.cat} • ${evObj.metodo || "Yape / Plin"}`
-        : `Se eliminó: ${evObj.desc || evObj.cat} (${evObj.fecha || ''})`;
+      const isLiq = personaStr.includes("Liquidación") || String(evObj.cat || "").includes("Liquidación");
+      const isMitad = personaStr.includes("Mitad");
+
+      // Medio de pago compacto
+      const rawMet = String(evObj.metodo || "Yape / Plin");
+      let metShort = rawMet;
+      if (rawMet.includes("Yape")) metShort = "Yape";
+      else if (rawMet.includes("débito")) metShort = "Débito";
+      else if (rawMet.includes("crédito")) metShort = "Crédito";
+      else if (rawMet.includes("Transferencia")) metShort = "Transf.";
+
+      // Etiqueta de fecha solo si NO es hoy
+      const now = new Date();
+      const todayDisp = `${String(now.getDate()).padStart(2, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${now.getFullYear()}`;
+      const evDisp = normalizeDateStr(evObj.fechaDisp || evObj.fecha);
+      const dateTag = (evDisp && evDisp !== todayDisp) ? ` · ${evDisp.slice(0, 5)}` : "";
+
+      // Saldo actualizado del mes correspondiente al gasto
+      const evMKey = getEventMonth(evObj);
+      const mIdx = Math.max(1, Math.min(12, parseInt(evMKey, 10) || (now.getMonth() + 1)));
+      const mShort = MONTH_NAMES[mIdx - 1].charAt(0) + MONTH_NAMES[mIdx - 1].slice(1, 3).toLowerCase();
+      const md = (window.__lastMonthMap && window.__lastMonthMap[evMKey]) ? window.__lastMonthMap[evMKey] : null;
+      const mSaldo = md ? (md.mayra - (md.total / 2.0) - (md.liqH2M || 0)) : currentMonthSaldo;
+      let saldoStr = `Saldo ${mShort}: Al día`;
+      if (mSaldo > 0.009) saldoStr = `Saldo ${mShort}: H → M ${fmtSoles(mSaldo)}`;
+      else if (mSaldo < -0.009) saldoStr = `Saldo ${mShort}: M → H ${fmtSoles(Math.abs(mSaldo))}`;
+
+      let cleanTitle = "";
+      let cleanBody = "";
+
+      if (isNew) {
+        if (isLiq) {
+          cleanTitle = `Liquidación · ${fmtSoles(evObj.monto)}`;
+          cleanBody = `${personaStr}${dateTag} · ${saldoStr}`;
+        } else {
+          cleanTitle = `${concept} · ${fmtSoles(evObj.monto)}`;
+          const payerPhrase = isMitad ? "Pagaron 50/50" : `Pagó ${personaStr}`;
+          cleanBody = `${payerPhrase} (${metShort})${dateTag} · ${saldoStr}`;
+        }
+      } else {
+        cleanTitle = `Eliminado · ${concept} (${fmtSoles(evObj.monto)})`;
+        const whoDisp = isMitad ? "50/50" : personaStr;
+        cleanBody = `De ${whoDisp}${dateTag} · ${saldoStr}`;
+      }
+
       return {
         topic: TOPIC_NOTIF,
         title: cleanTitle,
         message: cleanBody,
         priority: 5,
-        tags: ["moneybag"],
         icon: "https://harveyvc10.github.io/finanzas-hm/cartera-1b-cuero-blanco.png",
         attach: "https://harveyvc10.github.io/finanzas-hm/cartera-1b-cuero-blanco.png",
         filename: "cartera.png",
@@ -3513,7 +3552,7 @@
       renderMetrics();
     }
 
-    const CURRENT_BUILD_ID = "20261219_185224";
+    const CURRENT_BUILD_ID = "20261219_191200";
 
     async function resyncUnconfirmedEventsToCloud() {
       // Si la PC estuvo apagada varios días y aún hay gastos en pendingEvents que no están en el snapshot del Excel,
